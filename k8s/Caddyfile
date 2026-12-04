@@ -3,7 +3,7 @@
 	order rate_limit before file_server
 }
 (tryall) {
-	try_files {args.0} {args.0}{fextension} {args.0}index.html
+	try_files {args[0]} {args[0]}{fextension} {args[0]}index.html
 }
 
 build.fhir.org:80, build.fhir.org {
@@ -24,31 +24,14 @@ build.fhir.org:80, build.fhir.org {
 	# everything turned 1-3 requests per page view into ~45).
 	@html path_regexp html (\.html|/[^/.]*)$
 	header @html Cache-Control "no-cache"
-	file_server browse
 
 	header {
 		Access-Control-Allow-Origin "*"
 		Access-Control-Allow-Methods "GET, POST, OPTIONS"
 		Access-Control-Allow-Headers "DNT,X-CustomHeader,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type"
+		X-Content-Type-Options "nosniff"
 	}
 
-	# Rate limit qas.json: 100 requests per minute per IP (external IPs only)
-	@qasJsonExternal {
-		path */qas.json
-		not remote_ip 10.0.0.0/8
-	}
-
-	rate_limit @qasJsonExternal {
-		zone qas {
-			key {remote_host}
-			events 100
-			window 1m
-		}
-	}
-    @options method OPTIONS
-    handle @options {
-       respond 204
-    }
 	map {header.Accept} {fextension} {
 		"text/turtle" ".ttl"
 		"application/fhir+xml" ".xml"
@@ -57,53 +40,87 @@ build.fhir.org:80, build.fhir.org {
 		default ".html"
 	}
 
-	import tryall {path}
+	# Explicit execution order inside `route` (after `encode`):
+	# 1. CSP runs after try_files / @core / @ig rewrites so content-negotiated
+	#    HTML vs JSON/XML/TTL and extensionless files are judged on the actual
+	#    file served, while @igIndex* SPA routes stay exempt.
+	# 2. `?Content-Type application/octet-stream` runs after `encode` so unknown
+	#    extensions get an explicit fallback before `encode` can sniff the body
+	#    with http.DetectContentType (which otherwise turns HTML-looking unknown
+	#    files >= 512 bytes into text/html).
+	route {
+		@options method OPTIONS
+		handle @options {
+			respond 204
+		}
 
-	@core {
-		not path_regexp ^\/ig
-		not path_regexp ^\/branches\/
-	}
+		import tryall {path}
 
-	handle @core {
-		import tryall /branches/master/{path}
-	}
+		@core {
+			not path_regexp ^\/ig
+			not path_regexp ^\/branches\/
+		}
+		handle @core {
+			import tryall /branches/master/{path}
+		}
 
-	@igIndexRoot {
-		path /ig /ig/ /ig/index.html
-	}
+		@igIndexRoot {
+			path /ig /ig/ /ig/index.html
+		}
+		handle @igIndexRoot {
+			root * /opt/ig-index
+			rewrite * /index.html
+			file_server
+		}
 
-	handle @igIndexRoot {
-		root * /opt/ig-index
-		rewrite * /index.html
-		file_server
-	}
+		@igIndexOrg {
+			path_regexp igindexorg ^\/ig\/(?P<org>[A-Za-z0-9](?:-?[A-Za-z0-9])*)(?:\/index\.html|\/)?$
+		}
+		handle @igIndexOrg {
+			root * /opt/ig-index
+			rewrite * /index.html
+			file_server
+		}
 
-	@igIndexOrg {
-		path_regexp igindexorg ^\/ig\/(?P<org>[A-Za-z0-9](?:-?[A-Za-z0-9])*)(?:\/index\.html|\/)?$
-	}
+		@igIndexBranches {
+			path_regexp igindexbranches ^\/ig\/(?P<org>[A-Za-z0-9](?:-?[A-Za-z0-9])*)\/(?P<repo>[^/]+)\/branches(?:\/index\.html|\/)?$
+		}
+		handle @igIndexBranches {
+			root * /opt/ig-index
+			rewrite * /index.html
+			file_server
+		}
 
-	handle @igIndexOrg {
-		root * /opt/ig-index
-		rewrite * /index.html
-		file_server
-	}
+		@ig {
+			not path_regexp \/branches\/
+			path_regexp ig ^\/ig/(?P<org>[^/]+)\/(?P<repo>[^/]+)\/(?P<rest>.*)
+		}
+		handle @ig {
+			import tryall /ig/{re.ig.org}/{re.ig.repo}/branches/__default/{re.ig.rest}
+		}
 
-	@igIndexBranches {
-		path_regexp igindexbranches ^\/ig\/(?P<org>[A-Za-z0-9](?:-?[A-Za-z0-9])*)\/(?P<repo>[^/]+)\/branches(?:\/index\.html|\/)?$
-	}
+		# Block scripts on everything except .html/.htm (and directory URLs,
+		# which only serve index.html/index.htm or Caddy's browse listing).
+		@notHtml not path_regexp (?i)(\.html?|/)$
+		header @notHtml Content-Security-Policy "script-src 'none'"
 
-	handle @igIndexBranches {
-		root * /opt/ig-index
-		rewrite * /index.html
-		file_server
-	}
+		# Rate limit qas.json: 100 requests per minute per IP (external IPs only)
+		@qasJsonExternal {
+			path */qas.json
+			not remote_ip 10.0.0.0/8
+		}
+		rate_limit @qasJsonExternal {
+			zone qas {
+				key {remote_host}
+				events 100
+				window 1m
+			}
+		}
 
-	@ig {
-		not path_regexp \/branches\/
-		path_regexp ig ^\/ig/(?P<org>[^/]+)\/(?P<repo>[^/]+)\/(?P<rest>.*)
-	}
+		header ?Content-Type "application/octet-stream"
 
-	handle @ig {
-		import tryall /ig/{re.ig.org}/{re.ig.repo}/branches/__default/{re.ig.rest}
+		file_server browse {
+			index index.html index.htm
+		}
 	}
 }

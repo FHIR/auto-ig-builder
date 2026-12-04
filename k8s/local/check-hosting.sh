@@ -62,9 +62,42 @@ else
     echo "FAIL  content negotiation ($PAGE as fhir+json)"; fails=$((fails + 1))
 fi
 
-# Recorded, not judged: production answers OPTIONS with 405 until the
-# Caddyfile change in 26b8de5 is applied.
-echo "info  OPTIONS qas.json: $(curl -s -o /dev/null -w '%{http_code}' -m 20 -X OPTIONS ${CURL_EXTRA:-} "$B/ig/qas.json")"
+hdr() {  # header-name (lowercase), curl args...
+    local h="$1"; shift
+    curl -s --compressed -o /dev/null -D - -m 20 ${CURL_EXTRA:-} "$@" \
+        | tr -d '\r' | awk -F': ' -v k="$h" 'tolower($1)==k {print $2; exit}'
+}
+check_hdr() {  # desc, header-name, expected-value (empty = absent), curl args...
+    local desc="$1" h="$2" want="$3"; shift 3
+    local got
+    got=$(hdr "$h" "$@")
+    if [ "$got" == "$want" ]; then
+        echo "ok    $desc ($h='${got:-<absent>}')"
+    else
+        echo "FAIL  $desc: $h='${got:-<absent>}', want '${want:-<absent>}'"
+        fails=$((fails + 1))
+    fi
+}
+
+# Security headers and unknown Content-Type fallback
+check_hdr "nosniff on IG index"      "x-content-type-options"  "nosniff"           "$B/ig/"
+check_hdr "nosniff on qas.json"      "x-content-type-options"  "nosniff"           "$B/ig/qas.json"
+check_hdr "no CSP on IG index"       "content-security-policy" ""                  "$B/ig/"
+check_hdr "no CSP on branch page"    "content-security-policy" ""                  "$IG/branches/$BRANCH/"
+check_hdr "no CSP on HTML neg"       "content-security-policy" ""                  -H 'Accept: text/html' "$IG/branches/$BRANCH/$PAGE"
+check_hdr "CSP on JSON neg"          "content-security-policy" "script-src 'none'" -H 'Accept: application/fhir+json' "$IG/branches/$BRANCH/$PAGE"
+check_hdr "CSP on qas.json"          "content-security-policy" "script-src 'none'" "$B/ig/qas.json"
+check_hdr "CSP on build.log"         "content-security-policy" "script-src 'none'" "$IG/branches/$BRANCH/build.log"
+if [ "$(curl -s -o /dev/null -w '%{http_code}' -m 20 ${CURL_EXTRA:-} "$IG/branches/$BRANCH/package.db")" == "200" ]; then
+    check_hdr "unknown ext (.db) Content-Type" "content-type"            "application/octet-stream" "$IG/branches/$BRANCH/package.db"
+    check_hdr "unknown ext (.db) CSP"          "content-security-policy" "script-src 'none'"        "$IG/branches/$BRANCH/package.db"
+fi
+if [ "$(curl -s -o /dev/null -w '%{http_code}' -m 20 ${CURL_EXTRA:-} "$B/template-comparison-set.html.template")" == "200" ]; then
+    check_hdr "unknown HTML-like (.template) Content-Type" "content-type"            "application/octet-stream" "$B/template-comparison-set.html.template"
+    check_hdr "unknown HTML-like (.template) CSP"          "content-security-policy" "script-src 'none'"        "$B/template-comparison-set.html.template"
+fi
+
+check "OPTIONS qas.json" 204 -X OPTIONS "$B/ig/qas.json"
 
 echo "$fails failure(s)"
 exit $((fails > 0))
