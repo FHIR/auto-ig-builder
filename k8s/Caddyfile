@@ -42,28 +42,16 @@ build.fhir.org:80, build.fhir.org {
 	}
 
 	# Explicit execution order inside `route`:
-	# 1. Drop spoofed headless-Chromium scraper botnets before encode/try_files
-	#    (impossible Sec-Ch-Ua Chromium v140+ paired with Firefox or Chrome 100-129 UA).
-	# 2. gzip only: zstd "better" allocates ~24-32 MiB per concurrent encoder in
+	# 1. gzip only: zstd "better" allocates ~24-32 MiB per concurrent encoder in
 	#    Go's sync.Pool and OOM-killed Caddy (3Gi limit) in <30s under scraper bursts.
-	# 3. CSP runs after try_files / @core / @ig rewrites so content-negotiated
+	# 2. CSP runs after try_files / @core / @ig rewrites so content-negotiated
 	#    HTML vs JSON/XML/TTL and extensionless files are judged on the actual
 	#    file served, while @igIndex* SPA routes stay exempt.
-	# 4. `?Content-Type application/octet-stream` runs after `encode` so unknown
+	# 3. `?Content-Type application/octet-stream` runs after `encode` so unknown
 	#    extensions get an explicit fallback before `encode` can sniff the body
 	#    with http.DetectContentType (which otherwise turns HTML-looking unknown
 	#    files >= 512 bytes into text/html).
 	route {
-		@spoofedBrowser {
-			header_regexp Sec-Ch-Ua (?i)Chromium";v="1[4-9][0-9]
-			header_regexp User-Agent (Firefox/|Chrome/1[0-2][0-9]\.)
-		}
-		handle @spoofedBrowser {
-			respond 403 {
-				close
-			}
-		}
-
 		@options method OPTIONS
 		handle @options {
 			respond 204
