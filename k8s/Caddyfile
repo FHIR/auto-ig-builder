@@ -1,6 +1,12 @@
 {
 	email admin@fhir.org
 	order rate_limit before file_server
+	servers {
+		timeouts {
+			read_header 10s
+			idle 15s
+		}
+	}
 }
 (tryall) {
 	try_files {args[0]} {args[0]}{fextension} {args[0]}index.html
@@ -13,11 +19,6 @@ build.fhir.org:80, build.fhir.org {
 	}
 
 	root * /var/www
-	# zstd at "better" is ~4% under gzip for large JS at ~50 ms; "best" costs ~3x the CPU.
-	encode {
-		zstd better
-		gzip
-	}
 
 	# Pages change with every CI build: browsers keep them but revalidate (ETag)
 	# on each view. Assets keep heuristic caching (measured: no-cache on
@@ -40,19 +41,35 @@ build.fhir.org:80, build.fhir.org {
 		default ".html"
 	}
 
-	# Explicit execution order inside `route` (after `encode`):
-	# 1. CSP runs after try_files / @core / @ig rewrites so content-negotiated
+	# Explicit execution order inside `route`:
+	# 1. Drop spoofed headless-Chromium scraper botnets before encode/try_files
+	#    (impossible Sec-Ch-Ua Chromium v140+ paired with Firefox or Chrome 100-129 UA).
+	# 2. gzip only: zstd "better" allocates ~24-32 MiB per concurrent encoder in
+	#    Go's sync.Pool and OOM-killed Caddy (3Gi limit) in <30s under scraper bursts.
+	# 3. CSP runs after try_files / @core / @ig rewrites so content-negotiated
 	#    HTML vs JSON/XML/TTL and extensionless files are judged on the actual
 	#    file served, while @igIndex* SPA routes stay exempt.
-	# 2. `?Content-Type application/octet-stream` runs after `encode` so unknown
+	# 4. `?Content-Type application/octet-stream` runs after `encode` so unknown
 	#    extensions get an explicit fallback before `encode` can sniff the body
 	#    with http.DetectContentType (which otherwise turns HTML-looking unknown
 	#    files >= 512 bytes into text/html).
 	route {
+		@spoofedBrowser {
+			header_regexp Sec-Ch-Ua (?i)Chromium";v="1[4-9][0-9]
+			header_regexp User-Agent (Firefox/|Chrome/1[0-2][0-9]\.)
+		}
+		handle @spoofedBrowser {
+			respond 403 {
+				close
+			}
+		}
+
 		@options method OPTIONS
 		handle @options {
 			respond 204
 		}
+
+		encode gzip
 
 		import tryall {path}
 

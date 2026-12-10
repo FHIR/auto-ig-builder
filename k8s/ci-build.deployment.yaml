@@ -53,6 +53,11 @@ spec:
           name: fhir-ci-build-disk
       - image: gcr.io/fhir-org-starter-project/caddy-ratelimit:latest
         name: caddy
+        env:
+        # Keep Go heap well below the 3Gi cgroup limit so pooled encoders/buffers
+        # are collected before hitting OOMKill, leaving headroom for page cache.
+        - name: GOMEMLIMIT
+          value: "1536MiB"
         # Caddy itself needs ~300Mi, but the kernel charges it for the page
         # cache of every file it serves (2-5Gi), and Kubernetes counts active
         # cache when deciding evictions. Unlimited, that evicted this pod from
